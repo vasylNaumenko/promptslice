@@ -34,8 +34,16 @@ struct BatchNote
 
     static juce::File fileIn (const juce::File& batchDir);
 
+    /** The folder a batch asked for at `when` goes in: "<prompt> <stamp>",
+        named after the prompt so a person can find it, and stamped so asking the
+        same thing twice does not overwrite the first answer. The prompt is
+        cleaned on the way: no separators, no control characters, no leading
+        dot, at most sixty characters. */
+    static juce::File folderFor (const juce::File& root, const juce::String& prompt,
+                                 juce::Time when = juce::Time::getCurrentTime());
+
     /** The best a folder with no note can offer: its own name, with the stamp
-        taken off the end. Folders are named "<prompt> <date time>", so the name
+        taken off the end. Folders are named by folderFor, so the name
         is a lossy copy of the prompt — cut to sixty characters and stripped of
         whatever the file system refused — but the stamp is not part of it and
         has no business in a field somebody may press Generate on.

@@ -1,8 +1,29 @@
 #include "Config.h"
 
+#if ! JUCE_WINDOWS
+ #include <sys/stat.h>
+#endif
+
 namespace
 {
     constexpr auto keyDownloadDir = "download_dir";
+
+    /** A settings file is a few hundred bytes. One far past that is not one,
+        and reading it whole would put all of it in memory first. */
+    constexpr juce::int64 maxFileBytes = 64 * 1024;
+
+    /** The key is kept in this file, so only its owner may read it, whatever
+        the umask would have made of it. On macOS the folders above already keep
+        other users out; elsewhere nothing would. Windows keeps %APPDATA% to its
+        user by its own permissions. */
+    void ownerOnly (const juce::File& file)
+    {
+       #if JUCE_WINDOWS
+        juce::ignoreUnused (file);
+       #else
+        ::chmod (file.getFullPathName().toRawUTF8(), S_IRUSR | S_IWUSR);
+       #endif
+    }
 
     juce::File defaultDownloadDir (const juce::String& appName)
     {
@@ -17,7 +38,8 @@ Config::Config (const juce::String& appName) : name (appName)
 
     if (file.existsAsFile())
     {
-        const auto text = file.loadFileAsString();
+        const auto tooBig = file.getSize() > maxFileBytes;
+        const auto text = tooBig ? juce::String() : file.loadFileAsString();
 
         // The parsed var has to outlive the assignment. Written as one
         // expression it does not: the temporary dies at the end of the
@@ -29,13 +51,14 @@ Config::Config (const juce::String& appName) : name (appName)
         {
             settings = obj;
         }
-        else if (text.trim().isNotEmpty())
+        else if (tooBig || text.trim().isNotEmpty())
         {
             // Moved aside rather than written over. The defaults below are about
             // to be saved, and a file somebody broke with one stray comma still
             // holds their key -- overwriting it would lose that in silence.
             const auto aside = file.getSiblingFile ("config.broken.json").getNonexistentSibling();
             file.moveFileTo (aside);
+            ownerOnly (aside);
             readProblem = "The settings file could not be read, so it was kept as "
                               + aside.getFileName() + " and defaults were written in its place.";
         }
@@ -43,6 +66,11 @@ Config::Config (const juce::String& appName) : name (appName)
 
     if (settings == nullptr)
         settings = new juce::DynamicObject();
+
+    // On reading as well as on writing: a file written before this rule existed
+    // may never be saved again if nothing in it changes.
+    if (file.existsAsFile())
+        ownerOnly (file);
 
     ensure (keyDownloadDir, defaultDownloadDir (appName).getFullPathName());
 }
@@ -115,7 +143,11 @@ void Config::save() const
 {
     const auto file = configFile();
     file.getParentDirectory().createDirectory();
-    file.replaceWithText (juce::JSON::toString (juce::var (settings.get()), false));
+
+    // Written to a temporary file and moved into place, so every save is a new
+    // file with fresh permissions -- which is why they are set every time.
+    if (file.replaceWithText (juce::JSON::toString (juce::var (settings.get()), false)))
+        ownerOnly (file);
 }
 
 juce::File Config::downloadDir() const

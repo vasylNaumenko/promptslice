@@ -27,6 +27,12 @@ namespace
     constexpr int pcmChannels = 2;
     constexpr int pcmBits = 16;
 
+    /** Every request carries the key in a header, and a redirect would carry it
+        on to wherever the redirect points: JUCE follows five by default, and on
+        macOS the follow-up request keeps the original's headers. The API never
+        redirects, so one that does is answered as the error it is. */
+    constexpr int redirectsToFollow = 0;
+
     constexpr int requestTimeoutMs = 180000;
     constexpr int balanceTimeoutMs = 15000;
     constexpr int readChunkBytes = 1 << 14;
@@ -131,6 +137,7 @@ namespace
     {
         auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                            .withExtraHeaders ("xi-api-key: " + asHeaderValue (apiKey))
+                           .withNumRedirectsToFollow (redirectsToFollow)
                            .withConnectionTimeoutMs (balanceTimeoutMs)
                            .withStatusCode (&status);
 
@@ -362,6 +369,7 @@ bool Generator::requestTake (Job& job, int index, juce::File& written,
                        .withExtraHeaders ("xi-api-key: " + asHeaderValue (job.req.apiKey)
                                           + "\r\nContent-Type: application/json"
                                           + "\r\nAccept: audio/pcm")
+                       .withNumRedirectsToFollow (redirectsToFollow)
                        .withConnectionTimeoutMs (requestTimeoutMs)
                        .withResponseHeaders (&headers)
                        .withStatusCode (&status);

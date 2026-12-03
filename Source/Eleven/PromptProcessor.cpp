@@ -9,19 +9,6 @@ namespace
     /** The rate working wavs are written at, and so the rate cuts come out at
         too. Spelled the way every settings file already written spells it. */
     constexpr auto rateKey = "audio_sample_rate";
-
-    /** A folder per batch, named after the prompt and stamped, so asking the
-        same thing twice does not overwrite the first answer. */
-    juce::File batchFolderFor (const juce::File& root, const juce::String& prompt)
-    {
-        auto legal = juce::File::createLegalFileName (prompt).trim();
-
-        if (legal.isEmpty())
-            legal = "prompt";
-
-        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M%S");
-        return root.getChildFile (legal.substring (0, 60).trim() + " " + stamp);
-    }
 }
 
 PromptProcessor::PromptProcessor() : SliceProcessor ("PromptSlice")
@@ -153,7 +140,7 @@ void PromptProcessor::generate (const juce::String& newPrompt, int count,
     if (key.isEmpty())
         return setStatus ("No API key yet. Press Key... and paste one.", true);
 
-    batchDir = batchFolderFor (config.downloadDir(), trimmed);
+    batchDir = BatchNote::folderFor (config.downloadDir(), trimmed);
     landed = 0;
     spent = 0;
 

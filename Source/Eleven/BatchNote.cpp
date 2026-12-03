@@ -6,12 +6,26 @@ namespace
         can see is something they can read and edit. */
     constexpr auto noteName = "promptslice.cfg";
 
-    /** Matched against a shape rather than parsed: a zero stands for any digit
-        and everything else has to be itself. What is wanted is "does this tail
-        look like something the plugin appended", not what date it was. */
+    /** A note is a few hundred bytes. It sits in folders a person may have been
+        handed by somebody else, so one far past that is not read at all rather
+        than read whole into memory. */
+    constexpr juce::int64 maxNoteBytes = 64 * 1024;
+
+    /** How a batch folder is stamped, and the shape that stamp has: a zero in
+        the shape stands for any digit. Kept side by side because one writes
+        what the other reads back. */
+    constexpr auto stampFormat = "%Y-%m-%d %H%M%S";
+    constexpr auto stampShape = "0000-00-00 000000";
+
+    /** How much of the prompt a folder name keeps. */
+    constexpr int promptChars = 60;
+
+    /** Matched against a shape rather than parsed: everything that is not a
+        zero has to be itself. What is wanted is "does this tail look like
+        something the plugin appended", not what date it was. */
     bool looksLikeStamp (const juce::String& text)
     {
-        static const juce::String shape { "0000-00-00 000000" };
+        const juce::String shape { stampShape };
 
         if (text.length() != shape.length())
             return false;
@@ -25,10 +39,34 @@ namespace
     }
 }
 
+juce::File BatchNote::folderFor (const juce::File& root, const juce::String& prompt, juce::Time when)
+{
+    // createLegalFileName takes out the separators, so no prompt can reach
+    // outside root, but it keeps control characters: Windows refuses them in a
+    // name, macOS shows them as nothing, and a prompt read back from a note
+    // somebody edited can carry any of them. A leading dot would hide the
+    // folder from the person it was made for.
+    const auto legal = juce::File::createLegalFileName (prompt);
+    juce::String name;
+
+    for (auto p = legal.getCharPointer(); ! p.isEmpty(); ++p)
+    {
+        const auto c = *p;
+        name += (c < 0x20 || c == 0x7f) ? (juce::juce_wchar) ' ' : c;
+    }
+
+    name = name.trim().trimCharactersAtStart (".").trim().substring (0, promptChars).trim();
+
+    if (name.isEmpty())
+        name = "prompt";
+
+    return root.getChildFile (name + " " + when.formatted (stampFormat));
+}
+
 juce::String BatchNote::promptFromFolderName (const juce::String& folderName)
 {
     // One for the space that joins them.
-    const auto stampLength = juce::String ("0000-00-00 000000").length() + 1;
+    const auto stampLength = juce::String (stampShape).length() + 1;
 
     if (folderName.length() > stampLength)
     {
@@ -50,7 +88,7 @@ bool BatchNote::readFrom (const juce::File& batchDir)
 {
     const auto file = fileIn (batchDir);
 
-    if (! file.existsAsFile())
+    if (! file.existsAsFile() || file.getSize() > maxNoteBytes)
         return false;
 
     // The parsed var has to outlive the pointer taken out of it: written as one

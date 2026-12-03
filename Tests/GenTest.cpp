@@ -94,6 +94,44 @@ namespace
         }
 
         {
+            // A note far larger than any note is not read: it sits in folders a
+            // person may have been handed, and reading it would mean loading it.
+            BatchNote::fileIn (dir).replaceWithText ("{\"prompt\": \"" + juce::String::repeatedString ("x", 70000) + "\"}");
+
+            BatchNote read;
+            check (! read.readFrom (dir), "an oversized note is refused rather than loaded");
+            BatchNote::fileIn (dir).deleteFile();
+        }
+
+        {
+            // The folder a batch lands in is named from the prompt, which is text
+            // anybody can type or put in a note.
+            const juce::Time when (2026, 7, 15, 13, 29, 33);    // months count from zero
+
+            check (BatchNote::folderFor (dir, "metal door slam", when).getFileName()
+                       == "metal door slam 2026-08-15 132933",
+                   "a folder is named after its prompt and stamped");
+
+            check (BatchNote::folderFor (dir, "../../up/and\\out", when).getParentDirectory() == dir,
+                   "no prompt reaches outside the folder it is given");
+
+            check (BatchNote::folderFor (dir, "tab\there\nand\rthere", when).getFileName()
+                       == "tab here and there 2026-08-15 132933",
+                   "control characters become spaces");
+
+            check (BatchNote::folderFor (dir, "..hidden", when).getFileName()
+                       == "hidden 2026-08-15 132933",
+                   "a leading dot is dropped, so the folder is not hidden");
+
+            check (BatchNote::folderFor (dir, "///", when).getFileName() == "prompt 2026-08-15 132933",
+                   "a prompt with nothing legal in it still gets a name");
+
+            check (BatchNote::promptFromFolderName (BatchNote::folderFor (dir, "glass shatter", when).getFileName())
+                       == "glass shatter",
+                   "and the name reads back as the prompt");
+        }
+
+        {
             // What a folder made before notes existed has to fall back to.
             check (BatchNote::promptFromFolderName ("metal door slam 2026-08-15 132933")
                        == "metal door slam",
@@ -244,14 +282,13 @@ namespace
 
         using Kind = Generator::Balance::Kind;
 
+        // Which answer came back is printed, the figures in it are not: this
+        // runs in CI on a public repository, where anybody can read the log,
+        // and an account's balance is nobody else's business.
         if (balance.kind == Kind::remaining)
-            check (balance.limit > 0, "the account says what is left: "
-                                          + juce::String (balance.left()) + " of "
-                                          + juce::String (balance.limit));
+            check (balance.limit > 0, "the account says what is left");
         else if (balance.kind == Kind::spent)
-            check (balance.days > 0, "the account is closed to this key, so what it spent: "
-                                         + juce::String (balance.used) + " in "
-                                         + juce::String (balance.days) + " days");
+            check (balance.days > 0, "the account is closed to this key, so it says what it spent");
         else
             check (balance.note.isNotEmpty(), "nothing readable, and it says why: " + balance.note);
     }

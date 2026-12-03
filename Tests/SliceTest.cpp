@@ -3,6 +3,10 @@
 #include "Config.h"
 #include "SliceExporter.h"
 
+#if ! JUCE_WINDOWS
+ #include <sys/stat.h>
+#endif
+
 // Checks the one piece of code that writes files a person keeps. Runs on a
 // synthetic wav so it depends on nothing that was downloaded.
 
@@ -287,6 +291,29 @@ namespace
             second.configFile().getParentDirectory().deleteRecursively();
         }
 
+        std::cout << "who may read the settings file" << std::endl;
+       #if ! JUCE_WINDOWS
+        {
+            const juce::String appName { "PromptSliceSelfTest" };
+            const auto file = Config (appName).configFile();
+
+            struct stat info {};
+            check (::stat (file.getFullPathName().toRawUTF8(), &info) == 0
+                       && (info.st_mode & 0777) == 0600,
+                   "only its owner, because the key is in it");
+
+            // One left readable by an older version is tightened on reading,
+            // since a file nothing changes is never saved again.
+            ::chmod (file.getFullPathName().toRawUTF8(), 0644);
+            Config reread (appName);
+            check (::stat (file.getFullPathName().toRawUTF8(), &info) == 0
+                       && (info.st_mode & 0777) == 0600,
+                   "and a file an older version left readable is tightened when read");
+
+            file.getParentDirectory().deleteRecursively();
+        }
+       #endif
+
         std::cout << "a settings file that is not JSON" << std::endl;
         {
             const juce::String appName { "PromptSliceSelfTest" };
@@ -301,6 +328,16 @@ namespace
             check (aside.loadFileAsString().contains ("kept"), "the broken file is kept aside, key and all");
             check (juce::JSON::parse (file.loadFileAsString()).getDynamicObject() != nullptr,
                    "and the file in its place reads as JSON again");
+
+            // Valid, but far past anything a settings file is: not loaded, and
+            // kept aside like a broken one rather than written over.
+            aside.deleteFile();
+            file.replaceWithText ("{\"api_key\": \"kept\", \"pad\": \""
+                                      + juce::String::repeatedString ("x", 70000) + "\"}");
+
+            Config oversized (appName);
+            check (oversized.problem().isNotEmpty() && aside.existsAsFile(),
+                   "an oversized settings file is set aside too");
 
             file.getParentDirectory().deleteRecursively();
         }
