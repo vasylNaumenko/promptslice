@@ -1,8 +1,9 @@
 name: release
 
-# Cut a release by pushing a tag:
+# Cut a release by writing its entry in CHANGELOG.md ("## [0.2.0] — date"),
+# setting the same version in CMakeLists.txt, and pushing a tag:
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v0.2.0 && git push origin v0.2.0
 #
 # The builds are made here rather than on anybody's machine, so what people
 # download is what the tagged source produces and nothing else that happened to
@@ -23,13 +24,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The body is this version's entry in CHANGELOG.md, then the install notes
+      # every release carries. A tag with no entry stops here, before anything
+      # is built: a release whose changes nobody can read is not one to publish.
+      - name: Write the notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## [$version]" '
+            /^## / { inside = (index($0, head) == 1); next }
+            inside { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no entry for $version" >&2
+            exit 1
+          fi
+          { echo; echo "---"; echo; cat .github/release-notes.md; } >> notes.md
+
       - name: Open the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             --title "PromptSlice $GITHUB_REF_NAME" \
-            --notes-file .github/release-notes.md \
+            --notes-file notes.md \
             --verify-tag
 
   macos:
@@ -58,10 +75,20 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$stage" \
                 "dist/PromptSlice-$GITHUB_REF_NAME-macOS.zip"
 
+      # Beside the zip, in the format `shasum -c` reads, so whoever downloads it
+      # can check it is the file this run built. The builds are not signed, and
+      # this is the check that is left.
+      - name: Checksum
+        run: |
+          cd dist
+          zip="PromptSlice-$GITHUB_REF_NAME-macOS.zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          cat "$zip.sha256"
+
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --clobber
 
   windows:
     needs: create
@@ -88,9 +115,18 @@ jobs:
           Get-ChildItem -Recurse $stage -Include *.pdb,*.ilk,*.exp,*.lib | Remove-Item -Force
           Compress-Archive -Path "$stage" -DestinationPath "dist\PromptSlice-$env:GITHUB_REF_NAME-Windows.zip"
 
+      # The same line shasum writes -- lowercase hash, two spaces, name, LF --
+      # so one instruction checks either file.
+      - name: Checksum
+        run: |
+          $zip = Get-Item "dist\PromptSlice-$env:GITHUB_REF_NAME-Windows.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLower()
+          [IO.File]::WriteAllText("$($zip.FullName).sha256", "$hash  $($zip.Name)`n")
+          Get-Content "$($zip.FullName).sha256"
+
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = (Get-ChildItem dist\*.zip).FullName
-          gh release upload "$env:GITHUB_REF_NAME" "$zip" --clobber
+          $files = (Get-ChildItem dist\*.zip, dist\*.sha256).FullName
+          gh release upload "$env:GITHUB_REF_NAME" $files --clobber

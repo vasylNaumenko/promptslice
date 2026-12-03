@@ -61,7 +61,8 @@ cut lands in the row at the bottom, and you drag it where you want it.
 ## Getting it
 
 Built releases are on the [releases page](https://github.com/vasylNaumenko/promptslice/releases)
-— a zip per system, with where to put things and what macOS will say about it.
+— a zip per system, with where to put things and what macOS will say about it,
+and a SHA-256 checksum beside each zip to check the download against.
 
 > [!IMPORTANT]
 > Those builds are **not signed or notarised**, which needs a paid Apple

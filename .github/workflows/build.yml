@@ -20,7 +20,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-9.0.1-${{ runner.os }}
+          key: juce-e18f7f5-${{ runner.os }}
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-9.0.1-${{ runner.os }}
+          key: juce-e18f7f5-${{ runner.os }}
 
       # No -G: naming a generator means naming a Visual Studio version, and the
       # runner image moves. Pinned to "Visual Studio 17 2022" this failed in a

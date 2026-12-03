@@ -37,6 +37,26 @@ this repository, which is what the README describes.
 Windows shows its own warning on the standalone for the same reason — unsigned
 code — and the VST3 loads without complaint.
 
+### Checking what you downloaded
+
+Each zip has a `.sha256` file beside it, written by the same build that made the
+zip. Download both into one folder and, from there, on macOS:
+
+```bash
+shasum -a 256 -c PromptSlice-*-macOS.zip.sha256
+```
+
+It answers `OK`. On Windows, in PowerShell, this answers `True`:
+
+```powershell
+$zip = Get-Item .\PromptSlice-*-Windows.zip
+(Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split(' ')[0]
+```
+
+That proves the file is the one the build uploaded, damaged by nothing on the
+way. It is not a signature: it cannot vouch for the build itself, and the
+source next to it is still the way to be sure of that.
+
 ### You need an ElevenLabs key of your own
 
 The plugin generates sound through [ElevenLabs](https://elevenlabs.io) and

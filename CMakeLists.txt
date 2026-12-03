@@ -9,7 +9,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 # unless someone asks otherwise: there are no external libraries to match.
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 
-project(PromptSlice VERSION 0.1.0 LANGUAGES C CXX)
+project(PromptSlice VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,10 +23,12 @@ if(JUCE_PATH)
     add_subdirectory(${JUCE_PATH} ${CMAKE_BINARY_DIR}/JUCE)
 else()
     include(FetchContent)
+    # The commit the 9.0.1 tag names, rather than the tag: a tag can be moved
+    # to other code after the fact, a commit cannot. Not shallow, because git
+    # will only fetch a branch or a tag that way, never a bare commit.
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG        9.0.1
-        GIT_SHALLOW    TRUE)
+        GIT_TAG        e18f7f506c0b96f2c738a0bcd7fe6467a5005ad8)   # 9.0.1
     FetchContent_MakeAvailable(JUCE)
 endif()
 
