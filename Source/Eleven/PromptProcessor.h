@@ -70,12 +70,18 @@ public:
     juce::String lastPrompt() const { return note.prompt; }
 
     const juce::String getName() const override { return "PromptSlice"; }
+
+    /** Defined in PluginEntry.cpp, beside the plugin's own entry point, so the
+        processor does not have to know the window to be built. */
     juce::AudioProcessorEditor* createEditor() override;
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
 private:
+    void takeLanded (const juce::File& take, int index, int total, int credits);
+    void batchFinished (bool ok, juce::String message);
+
     Generator maker;
     juce::File batchDir;
     BatchNote note;

@@ -1,6 +1,5 @@
 #include "PromptEditor.h"
 #include "../Shared/Look.h"
-#include "../Shared/SliceExporter.h"
 
 #include <array>
 #include <utility>
@@ -47,20 +46,68 @@ namespace
         { Generator::Model::v2,        "Sound v2" },
         { Generator::Model::v3,        "Sound v3" },
     }};
+
+    void quietLabel (juce::Label& label, const juce::String& text = {})
+    {
+        label.setText (text, juce::dontSendNotification);
+        label.setColour (juce::Label::textColourId, Look::dim);
+        label.setFont (juce::FontOptions (12.0f));
+    }
 }
 
 PromptEditor::PromptEditor (PromptProcessor& p)
     : AudioProcessorEditor (&p)
 {
-    cutFormats.registerBasicFormats();
+    setUpTopRow();
+    setUpKnobs();
+    setUpQualityRow();
+    setUpTransport();
 
     wave = std::make_unique<WaveformView> (p);
     wave->onDragOutRegion = [this] { dragOutRegion(); };
     wave->setEmptyMessage ("Type what the sound should be and press Generate");
+    addAndMakeVisible (*wave);
 
+    // Pressing a take loads it, which is the whole point of asking for five.
+    strip.onSelect = [this] (const juce::File& f)
+    {
+        owner().openAudio (owner().takesDir(), f, owner().lastPrompt());
+    };
+
+    addAndMakeVisible (strip);
+    owner().addChangeListener (this);
+
+    setResizable (true, true);
+    // Wider than it was: the top row gained New and Library, and below about
+    // this the prompt field is squeezed to nothing by its own buttons.
+    setResizeLimits (860, 480, 3000, 2000);
+    setSize (980, 640);
+
+    shownAudio = owner().audioFile();
+    shownFolder = owner().takesDir();
+    shownLanded = owner().filesLanded();
+    strip.setFolder (shownFolder);
+    strip.setSelected (shownAudio);
+
+    // The controls start from the batch the processor holds -- the one a
+    // project reopened with, or the defaults of an empty one -- so closing and
+    // reopening the window cannot show settings that nothing is using.
+    syncControls();
+    syncStatus();
+    syncCredits();
+    updateEnablement();
+
+    // Asked when the window opens, because that is when somebody is looking at
+    // the number. Without a key it does nothing.
+    owner().refreshBalance();
+
+    startTimerHz (30);
+}
+
+void PromptEditor::setUpTopRow()
+{
     promptField.setTextToShowWhenEmpty ("What should it sound like?", Look::dim);
     promptField.setSelectAllWhenFocused (true);
-    promptField.setText (owner().lastPrompt(), juce::dontSendNotification);
     promptField.onReturnKey = [this] { generateButton.triggerClick(); };
     addAndMakeVisible (promptField);
 
@@ -94,20 +141,28 @@ PromptEditor::PromptEditor (PromptProcessor& p)
         dir.revealToUser();
     };
 
-    countSlider.setRange (1.0, 5.0, 1.0);
-    countSlider.setValue (3.0, juce::dontSendNotification);
+    for (auto* b : { &newButton, &generateButton, &keyButton, &libraryButton, &folderButton, &revealButton })
+        addAndMakeVisible (b);
+
+    quietLabel (statusLabel);
+    addAndMakeVisible (statusLabel);
+
+    progressBar.setPercentageDisplay (false);
+    addChildComponent (progressBar);
+}
+
+void PromptEditor::setUpKnobs()
+{
+    countSlider.setRange (1.0, Generator::maxTakes, 1.0);
     countSlider.setTooltip ("How many takes to ask for. Each one is a separate request.");
 
     // Zero is a real position on this slider and means the service decides.
     durationSlider.textFromValueFunction = [] (double v) { return durationText (v); };
     durationSlider.valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue(); };
-    durationSlider.setRange (0.0, 22.0, 0.1);
-    durationSlider.setValue (0.0, juce::dontSendNotification);
-    durationSlider.updateText();
+    durationSlider.setRange (0.0, Generator::maxSeconds, 0.1);
     durationSlider.setTooltip ("How long the sound should be. Leftmost lets ElevenLabs choose.");
 
     influenceSlider.setRange (0.0, 1.0, 0.05);
-    influenceSlider.setValue (0.3, juce::dontSendNotification);
     influenceSlider.setTooltip ("How closely to hold to the prompt. Higher is more literal, "
                                 "lower leaves more room to invent.");
 
@@ -117,16 +172,21 @@ PromptEditor::PromptEditor (PromptProcessor& p)
         addAndMakeVisible (s);
     }
 
-    // Auto sends no model at all, which is what the plugin did before there was
-    // a choice — so the entry that is not a model has to be first and selected,
-    // or opening the window would quietly change what the next prompt asks for.
-    for (int i = 0; i < (int) modelChoices.size(); ++i)
-    {
-        modelBox.addItem (modelChoices[(size_t) i].second, i + 1);
+    quietLabel (countLabel, "Takes");
+    quietLabel (durationLabel, "Length");
+    quietLabel (influenceLabel, "Follow prompt");
 
-        if (modelChoices[(size_t) i].first == owner().model())
-            modelBox.setSelectedId (i + 1, juce::dontSendNotification);
-    }
+    for (auto* l : { &countLabel, &durationLabel, &influenceLabel })
+        addAndMakeVisible (l);
+}
+
+void PromptEditor::setUpQualityRow()
+{
+    // Auto sends no model at all, which is what the plugin did before there was
+    // a choice -- so the entry that is not a model comes first, and the box
+    // shows what the settings hold rather than whatever is at the top of it.
+    for (int i = 0; i < (int) modelChoices.size(); ++i)
+        modelBox.addItem (modelChoices[(size_t) i].second, i + 1);
 
     modelBox.setTooltip ("Which model answers. Auto leaves the choice to ElevenLabs. "
                          "All three cost the same.");
@@ -137,13 +197,7 @@ PromptEditor::PromptEditor (PromptProcessor& p)
     };
 
     for (int i = 0; i < Generator::sampleRates().size(); ++i)
-    {
-        const auto rate = Generator::sampleRates()[i];
-        rateBox.addItem (rateText (rate), i + 1);
-
-        if (rate == owner().outputRate())
-            rateBox.setSelectedId (i + 1, juce::dontSendNotification);
-    }
+        rateBox.addItem (rateText (Generator::sampleRates()[i]), i + 1);
 
     rateBox.setTooltip ("The rate the takes are written at. Lossless at every setting, "
                         "and the price is by the second, so this only trades disk space.");
@@ -155,32 +209,18 @@ PromptEditor::PromptEditor (PromptProcessor& p)
             owner().setOutputRate (rate);
     };
 
-    for (auto* c : { &modelBox, &rateBox })
-        addAndMakeVisible (c);
-
-    countLabel.setText ("Takes", juce::dontSendNotification);
-    durationLabel.setText ("Length", juce::dontSendNotification);
-    influenceLabel.setText ("Follow prompt", juce::dontSendNotification);
-    modelLabel.setText ("Model", juce::dontSendNotification);
-    rateLabel.setText ("Quality", juce::dontSendNotification);
-
-    for (auto* l : { &countLabel, &durationLabel, &influenceLabel, &modelLabel, &rateLabel })
-    {
-        l->setColour (juce::Label::textColourId, Look::dim);
-        l->setFont (juce::FontOptions (12.0f));
-        addAndMakeVisible (l);
-    }
-
-    creditsLabel.setColour (juce::Label::textColourId, Look::dim);
-    creditsLabel.setFont (juce::FontOptions (12.0f));
+    quietLabel (modelLabel, "Model");
+    quietLabel (rateLabel, "Quality");
+    quietLabel (creditsLabel);
     creditsLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (creditsLabel);
 
-    playButton.onClick = [this]
-    {
-        if (owner().isPlaying()) owner().stop();
-        else                     owner().play();
-    };
+    for (auto* c : std::initializer_list<juce::Component*> { &modelBox, &rateBox, &modelLabel, &rateLabel, &creditsLabel })
+        addAndMakeVisible (c);
+}
+
+void PromptEditor::setUpTransport()
+{
+    playButton.onClick = [this] { togglePlay(); };
 
     stopButton.onClick = [this]
     {
@@ -192,60 +232,33 @@ PromptEditor::PromptEditor (PromptProcessor& p)
     loopButton.setToggleState (owner().isLooping(), juce::dontSendNotification);
     loopButton.onClick = [this] { owner().setLooping (loopButton.getToggleState()); };
 
-    markerButton.onClick = [this] { owner().addMarker (owner().position()); wave->repaint(); };
+    markerButton.onClick = [this] { addMarkerAtPlayhead(); };
     clearButton.onClick  = [this] { owner().clearMarkers(); wave->repaint(); };
-    sliceButton.onClick  = [this] { cutSlices(); };
+    sliceButton.onClick  = [this] { owner().cutAll(); strip.refresh(); };
     fitButton.onClick    = [this] { wave->zoomToFit(); };
 
-    for (auto* b : { &newButton, &generateButton, &keyButton, &libraryButton,
-                     &folderButton, &revealButton,
-                     &playButton, &stopButton, &loopButton, &markerButton,
+    for (auto* b : { &playButton, &stopButton, &loopButton, &markerButton,
                      &sliceButton, &clearButton, &fitButton })
         addAndMakeVisible (b);
-
-    statusLabel.setColour (juce::Label::textColourId, Look::dim);
-    statusLabel.setFont (juce::FontOptions (12.0f));
-    addAndMakeVisible (statusLabel);
 
     timeLabel.setColour (juce::Label::textColourId, Look::text);
     timeLabel.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain));
     timeLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (timeLabel);
+}
 
-    progressBar.setPercentageDisplay (false);
-    addChildComponent (progressBar);
+void PromptEditor::togglePlay()
+{
+    if (owner().isPlaying())
+        owner().stop();
+    else
+        owner().play();
+}
 
-    addAndMakeVisible (*wave);
-
-    // Pressing a take loads it, which is the whole point of asking for five.
-    strip.onSelect = [this] (const juce::File& f)
-    {
-        owner().openAudio (owner().takesDir(), f, owner().lastPrompt());
-    };
-
-    addAndMakeVisible (strip);
-    owner().addChangeListener (this);
-
-    setResizable (true, true);
-    // Wider than it was: the top row gained New and Library, and below about
-    // this the prompt field is squeezed to nothing by its own buttons.
-    setResizeLimits (860, 480, 3000, 2000);
-    setSize (980, 640);
-
-    shownAudio = owner().audioFile();
-    shownFolder = owner().takesDir();
-    shownLanded = owner().filesLanded();
-    strip.setFolder (shownFolder);
-    strip.setSelected (shownAudio);
-    syncStatus();
-    syncCredits();
-    updateEnablement();
-
-    // Asked when the window opens, because that is when somebody is looking at
-    // the number. Without a key it does nothing.
-    owner().refreshBalance();
-
-    startTimerHz (30);
+void PromptEditor::addMarkerAtPlayhead()
+{
+    owner().addMarker (owner().position());
+    wave->repaint();
 }
 
 PromptEditor::~PromptEditor()
@@ -266,22 +279,30 @@ void PromptEditor::askForKey()
     keyWindow->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     keyWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
+    // A SafePointer rather than `this`: if the host closes the window while the
+    // dialog is up, the dialog dies with it and JUCE still calls this --
+    // later, with the editor already gone.
     keyWindow->enterModalState (true, juce::ModalCallbackFunction::create (
-        [this] (int result)
+        [safe = juce::Component::SafePointer<PromptEditor> (this)] (int result)
         {
-            if (result == 1 && keyWindow != nullptr)
+            if (safe == nullptr)
+                return;
+
+            auto& self = *safe;
+
+            if (result == 1 && self.keyWindow != nullptr)
             {
-                owner().setApiKey (keyWindow->getTextEditorContents ("key"));
-                owner().setStatus ("Key saved to "
-                                       + owner().settings().configFile().getFullPathName(), false);
+                self.owner().setApiKey (self.keyWindow->getTextEditorContents ("key"));
+                self.owner().setStatus ("Key saved to "
+                                            + self.owner().settings().configFile().getFullPathName(), false);
 
                 // A new key has its own balance, and its own permission to be
                 // asked for one.
-                owner().refreshBalance();
+                self.owner().refreshBalance();
             }
 
-            keyWindow.reset();
-            updateEnablement();
+            self.keyWindow.reset();
+            self.updateEnablement();
         }), false);
 }
 
@@ -363,26 +384,12 @@ void PromptEditor::syncControls()
 }
 
 //==============================================================================
-juce::File PromptEditor::writeCut (double fromSeconds, double toSeconds, int index)
-{
-    // Cuts land beside the takes rather than in a folder of their own, so one
-    // row holds everything a person can drag into the project.
-    return SliceExporter::write (cutFormats, owner().audioFile(), owner().takesDir(),
-                                 SliceExporter::cutBaseName + " "
-                                     + juce::String (index).paddedLeft ('0', 2),
-                                 fromSeconds, toSeconds);
-}
-
 void PromptEditor::dragOutRegion()
 {
-    if (! owner().hasMedia() || ! owner().hasRegion())
-        return;
-
-    const auto file = writeCut (owner().regionStartSeconds(), owner().regionEndSeconds(),
-                                SliceExporter::nextIndexIn (owner().takesDir(), SliceExporter::cutBaseName));
+    const auto file = owner().cutSelection();
 
     if (file == juce::File())
-        return owner().setStatus ("Could not write the cut.", true);
+        return;
 
     const auto started = juce::DragAndDropContainer::performExternalDragDropOfFiles (
         { file.getFullPathName() }, false, wave.get(),
@@ -397,39 +404,6 @@ void PromptEditor::dragOutRegion()
         strip.refresh();
         owner().setStatus ("The drag did not start. The cut is in the row below.", true);
     }
-}
-
-void PromptEditor::cutSlices()
-{
-    if (! owner().hasMedia())
-        return;
-
-    juce::Array<juce::Range<double>> cuts;
-    const auto& marks = owner().markers();
-
-    for (int i = 0; i + 1 < marks.size(); ++i)
-        if (marks[i + 1] > marks[i] + 0.005)
-            cuts.add ({ marks[i], marks[i + 1] });
-
-    if (cuts.isEmpty() && owner().hasRegion())
-        cuts.add ({ owner().regionStartSeconds(), owner().regionEndSeconds() });
-
-    if (cuts.isEmpty())
-        return owner().setStatus ("Nothing to cut: add markers or select a stretch.", true);
-
-    int index = SliceExporter::nextIndexIn (owner().takesDir(), SliceExporter::cutBaseName);
-    int written = 0;
-
-    for (const auto& cut : cuts)
-        if (writeCut (cut.getStart(), cut.getEnd(), index++) != juce::File())
-            ++written;
-
-    strip.refresh();
-
-    const auto all = written == cuts.size();
-    owner().setStatus (all ? "Cut " + juce::String (written) + ". Drag them into the playlist."
-                           : "Wrote " + juce::String (written) + " of " + juce::String (cuts.size()),
-                       ! all);
 }
 
 //==============================================================================
@@ -584,15 +558,13 @@ bool PromptEditor::keyPressed (const juce::KeyPress& key)
 
     if (key == juce::KeyPress::spaceKey)
     {
-        if (owner().isPlaying()) owner().stop();
-        else                     owner().play();
+        togglePlay();
         return true;
     }
 
     if (key.getTextCharacter() == 'm' || key.getTextCharacter() == 'M')
     {
-        owner().addMarker (owner().position());
-        wave->repaint();
+        addMarkerAtPlayhead();
         return true;
     }
 

@@ -1,11 +1,14 @@
 #include "PromptProcessor.h"
 #include "../Shared/SliceExporter.h"
-#include "PromptEditor.h"
 
 namespace
 {
     constexpr auto apiKeyKey = "api_key";
     constexpr auto modelKey = "model";
+
+    /** The rate working wavs are written at, and so the rate cuts come out at
+        too. Spelled the way every settings file already written spells it. */
+    constexpr auto rateKey = "audio_sample_rate";
 
     /** A folder per batch, named after the prompt and stamped, so asking the
         same thing twice does not overwrite the first answer. */
@@ -25,6 +28,7 @@ PromptProcessor::PromptProcessor() : SliceProcessor ("PromptSlice")
 {
     config.ensure (apiKeyKey, "");
     config.ensure (modelKey, "");
+    config.ensure (rateKey, Generator::defaultSampleRate);
 
     // Everything this plugin reads has now been named, so whatever else is in
     // the file is left over from a version that read it and does not any more.
@@ -34,64 +38,66 @@ PromptProcessor::PromptProcessor() : SliceProcessor ("PromptSlice")
     // it made rather than in a setting.
     config.prune();
 
+    if (config.problem().isNotEmpty())
+        setStatus (config.problem(), true);
+
     // The generator answers to the processor rather than to the window, so
     // closing the editor mid-batch does not throw the takes away.
-    maker.onProgress = [this] (juce::String stage, double fraction)
+    maker.onProgress = [this] (juce::String stage, double fraction) { setBusy (stage, fraction); };
+    maker.onTake     = [this] (juce::File take, int index, int total, int credits)
+                       { takeLanded (take, index, total, credits); };
+    maker.onFinished = [this] (bool ok, juce::String message) { batchFinished (ok, message); };
+    maker.onBalance  = [this] (Generator::Balance b)
+                       {
+                           accountBalance = std::move (b);
+                           sendChangeMessage();
+                       };
+}
+
+void PromptProcessor::takeLanded (const juce::File& take, int index, int total, int credits)
+{
+    // Counted before anything is announced: a window redraws its row from
+    // this number, and a change message carrying a stale count would show
+    // one take fewer than there are.
+    ++landed;
+    spent += credits;
+
+    // Written on the first take rather than when the batch was asked for,
+    // because the folder does not exist until then — and a batch that
+    // produced nothing should leave nothing behind to reopen.
+    if (index == 1)
     {
-        setBusy (stage, fraction);
-    };
-
-    maker.onTake = [this] (juce::File take, int index, int total, int credits)
+        note.writeTo (batchDir);
+        openAudio (batchDir, take, note.prompt);   // heard while the rest arrive
+    }
+    else
     {
-        // Counted before anything is announced: a window redraws its row from
-        // this number, and a change message carrying a stale count would show
-        // one take fewer than there are.
-        ++landed;
-        spent += credits;
+        sendChangeMessage();                       // the row has one more in it
+    }
 
-        // Written on the first take rather than when the batch was asked for,
-        // because the folder does not exist until then — and a batch that
-        // produced nothing should leave nothing behind to reopen.
-        if (index == 1)
-        {
-            note.writeTo (batchDir);
-            openAudio (batchDir, take, note.prompt);   // heard while the rest arrive
-        }
-        else
-        {
-            sendChangeMessage();                       // the row has one more in it
-        }
+    auto text = "Generating " + juce::String (index) + " of " + juce::String (total);
 
-        auto text = "Generating " + juce::String (index) + " of " + juce::String (total);
+    if (spent > 0)
+        text += ", " + juce::String (spent) + " credits so far";
 
-        if (spent > 0)
-            text += ", " + juce::String (spent) + " credits so far";
+    setBusy (text, (double) index / (double) total);
+}
 
-        setBusy (text, (double) index / (double) total);
-    };
-
-    maker.onFinished = [this] (bool ok, juce::String message)
+void PromptProcessor::batchFinished (bool ok, juce::String message)
+{
+    // Rewritten with what it ended up costing, which is only known now, and
+    // written whenever anything landed rather than only on a clean finish:
+    // a batch that produced two takes and then failed still spent the
+    // credits for them, and a note claiming zero would be worse than none.
+    if (landed > 0)
     {
-        // Rewritten with what it ended up costing, which is only known now, and
-        // written whenever anything landed rather than only on a clean finish:
-        // a batch that produced two takes and then failed still spent the
-        // credits for them, and a note claiming zero would be worse than none.
-        if (landed > 0)
-        {
-            note.credits = spent;
+        note.credits = spent;
 
-            if (! note.writeTo (batchDir))
-                message += " The settings could not be written beside the takes.";
-        }
+        if (! note.writeTo (batchDir))
+            message += " The settings could not be written beside the takes.";
+    }
 
-        setStatus (message, ! ok);
-    };
-
-    maker.onBalance = [this] (Generator::Balance b)
-    {
-        accountBalance = std::move (b);
-        sendChangeMessage();
-    };
+    setStatus (message, ! ok);
 }
 
 juce::String PromptProcessor::apiKey() const
@@ -120,13 +126,13 @@ void PromptProcessor::setModel (Generator::Model m)
 
 int PromptProcessor::outputRate() const
 {
-    const auto rate = config.audioSampleRate();
-    return Generator::sampleRates().contains (rate) ? rate : 48000;
+    const auto rate = (int) config.get (rateKey);
+    return Generator::sampleRates().contains (rate) ? rate : Generator::defaultSampleRate;
 }
 
 void PromptProcessor::setOutputRate (int rate)
 {
-    config.setAudioSampleRate (rate);
+    config.set (rateKey, Generator::sampleRates().contains (rate) ? rate : Generator::defaultSampleRate);
 }
 
 void PromptProcessor::refreshBalance()
@@ -153,7 +159,7 @@ void PromptProcessor::generate (const juce::String& newPrompt, int count,
 
     note = {};
     note.prompt = trimmed;
-    note.takes = juce::jlimit (1, 5, count);
+    note.takes = juce::jlimit (1, Generator::maxTakes, count);
     note.lengthSeconds = durationSeconds;
     note.promptInfluence = promptInfluence;
     note.model = model();
@@ -246,11 +252,6 @@ void PromptProcessor::cancelGeneration()
     setStatus (text, false);
 }
 
-juce::AudioProcessorEditor* PromptProcessor::createEditor()
-{
-    return new PromptEditor (*this);
-}
-
 void PromptProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement state ("PROMPTSLICE");
@@ -276,9 +277,4 @@ void PromptProcessor::setStateInformation (const void* data, int sizeInBytes)
         note.prompt = state->getStringAttribute ("prompt");
 
     loadCommon (*state);
-}
-
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new PromptProcessor();
 }

@@ -4,12 +4,13 @@
 
 #include "Config.h"
 
-/** Everything both plugins do with a wav once they have one: play it, put a
-    playhead and markers on it, hold a selection, and say what is going on.
+/** Everything done with a wav once there is one: play it, put a playhead and
+    markers on it, hold a selection, cut pieces out of it, and say what is going
+    on.
 
-    Where the wav comes from is the only thing the two differ in — one fetches a
-    video, the other asks for a sound to be generated — so that part lives in
-    the subclass and nothing else does.
+    Where the wav comes from is the subclass's business and nothing else is:
+    this half knows nothing about ElevenLabs, which is what lets it be tested
+    without a key or a network.
 
     Audio is streamed from disk rather than held in memory: a wav is
     float-expanded at ~11 MB a minute per channel, and AudioTransportSource
@@ -83,6 +84,21 @@ public:
     int moveMarker (int index, double seconds);
 
     //==============================================================================
+    /** What Cut writes: the stretches between markers, or the selection when
+        the markers do not make a piece. Markers win, and the window's button
+        says which it will do. */
+    juce::Array<juce::Range<double>> cutRanges() const;
+
+    /** Writes every range cutRanges() gives, beside the open file and numbered
+        on from the cuts already there, and says in the status how it went.
+        Returns how many were written. */
+    int cutAll();
+
+    /** Writes the selection as the next cut, to be dragged straight out.
+        Returns the file, or a default File when nothing could be written. */
+    juce::File cutSelection();
+
+    //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
@@ -101,8 +117,8 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
 protected:
-    /** The part of the saved state both plugins share. A subclass writes its
-        own fields into the same element. */
+    /** The part of the saved state that belongs to this half. The subclass
+        writes its own fields into the same element. */
     void saveCommon (juce::XmlElement& state) const;
     void loadCommon (const juce::XmlElement& state);
 
@@ -112,6 +128,10 @@ protected:
 private:
     void handleAsyncUpdate() override;
     double clampToFile (double seconds) const;
+
+    /** Cuts land beside the file they came out of, so one folder -- and one row
+        in the window -- holds everything a person can drag into the project. */
+    juce::File writeCut (juce::Range<double> range, int index);
 
     juce::AudioFormatManager formats;
     juce::AudioThumbnailCache thumbCache { 8 };

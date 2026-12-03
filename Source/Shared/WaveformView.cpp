@@ -258,12 +258,23 @@ void WaveformView::paint (juce::Graphics& g)
     g.setColour (Look::grid);
     g.drawHorizontalLine (area.getCentreY(), (float) area.getX(), (float) area.getRight());
 
+    paintBands (g, area);
+    paintRegion (g, area);
+    paintMarkers (g, area);
+
+    const auto head = timeToX (proc.position());
+    g.setColour (Look::playhead);
+    g.drawLine (head, (float) area.getY(), head, (float) area.getBottom(), 1.5f);
+}
+
+void WaveformView::paintBands (juce::Graphics& g, juce::Rectangle<int> area)
+{
     const auto& marks = proc.markers();
 
-    // What Slice writes out is the stretch between one marker and the next, so
+    // What Cut writes out is the stretch between one marker and the next, so
     // those stretches are what carry a number: the thing being cut is the gap,
     // not the line. Drawn even when a selection exists, because the markers are
-    // what Slice uses and the selection is dragged out by hand.
+    // what Cut uses and the selection is dragged out by hand.
     g.setFont (juce::FontOptions (11.0f));
 
     for (int i = 0; i + 1 < marks.size(); ++i)
@@ -288,39 +299,45 @@ void WaveformView::paint (juce::Graphics& g)
                         band.removeFromTop (16.0f), juce::Justification::centred, false);
         }
     }
+}
 
-    if (proc.hasRegion())
+void WaveformView::paintRegion (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    if (! proc.hasRegion())
+        return;
+
+    const auto x1 = timeToX (proc.regionStartSeconds());
+    const auto x2 = timeToX (proc.regionEndSeconds());
+
+    g.setColour (Look::region);
+    g.fillRect (juce::Rectangle<float> (x1, (float) area.getY(),
+                                        juce::jmax (1.0f, x2 - x1), (float) area.getHeight()));
+
+    // The bar that the selection is dragged out by. It says so in words
+    // where there is room, because a stripe nobody recognises is furniture.
+    const auto handle = regionHandle();
+
+    g.setColour (Look::wave);
+    g.fillRect (handle);
+
+    g.setColour (Look::panel);
+
+    if (handle.getWidth() > 64.0f)
     {
-        const auto x1 = timeToX (proc.regionStartSeconds());
-        const auto x2 = timeToX (proc.regionEndSeconds());
-
-        g.setColour (Look::region);
-        g.fillRect (juce::Rectangle<float> (x1, (float) area.getY(),
-                                            juce::jmax (1.0f, x2 - x1), (float) area.getHeight()));
-
-        // The bar that the selection is dragged out by. It says so in words
-        // where there is room, because a stripe nobody recognises is furniture.
-        const auto handle = regionHandle();
-
-        g.setColour (Look::wave);
-        g.fillRect (handle);
-
-        g.setColour (Look::panel);
-
-        if (handle.getWidth() > 64.0f)
-        {
-            g.setFont (juce::FontOptions (11.0f));
-            g.drawText ("drag out", handle, juce::Justification::centred, false);
-        }
-        else
-        {
-            for (int i = -1; i <= 1; ++i)
-                g.fillRect (handle.getCentreX() + (float) i * 4.0f - 0.5f,
-                            handle.getY() + 5.0f, 1.0f, handle.getHeight() - 10.0f);
-        }
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText ("drag out", handle, juce::Justification::centred, false);
     }
+    else
+    {
+        for (int i = -1; i <= 1; ++i)
+            g.fillRect (handle.getCentreX() + (float) i * 4.0f - 0.5f,
+                        handle.getY() + 5.0f, 1.0f, handle.getHeight() - 10.0f);
+    }
+}
 
-    for (auto t : marks)
+void WaveformView::paintMarkers (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    for (auto t : proc.markers())
     {
         const auto x = timeToX (t);
 
@@ -331,10 +348,6 @@ void WaveformView::paint (juce::Graphics& g)
         g.drawLine (x, (float) area.getY(), x, (float) area.getBottom(), 1.0f);
         g.fillRect (juce::Rectangle<float> (x - 4.0f, (float) area.getY(), 8.0f, 6.0f));
     }
-
-    const auto head = timeToX (proc.position());
-    g.setColour (Look::playhead);
-    g.drawLine (head, (float) area.getY(), head, (float) area.getBottom(), 1.5f);
 }
 
 //==============================================================================

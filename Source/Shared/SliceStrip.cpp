@@ -7,7 +7,6 @@ namespace
     constexpr int chipWidth = 122;
     constexpr int chipGap = 4;
     constexpr int dragStartPixels = 6;
-
 }
 
 //==============================================================================
@@ -25,7 +24,10 @@ public:
     {
         const auto area = getLocalBounds().toFloat().reduced (1.0f);
         const auto isCurrent = file == strip.selected();
-        const auto cut = strip.isCut != nullptr && strip.isCut (file);
+        // Purple was cut out of another file, blue arrived whole. Read off the
+        // name SliceExporter writes cuts under, because takes and cuts share a
+        // folder and the name is all that tells them apart.
+        const auto cut = SliceExporter::isNamed (file, SliceExporter::cutBaseName);
         const auto base = cut ? Look::chipCut : Look::chipSource;
 
         g.setColour (dragging ? base.brighter (Look::chipHeldLift) : base);
@@ -142,14 +144,6 @@ private:
 //==============================================================================
 SliceStrip::SliceStrip()
 {
-    // Read off the file rather than remembered, because the folder is the truth
-    // here: a person may delete from it, and the row is rebuilt from what is
-    // left.
-    isCut = [] (const juce::File& file)
-    {
-        return SliceExporter::isNamed (file, SliceExporter::cutBaseName);
-    };
-
     viewport.setViewedComponent (&row, false);
     viewport.setScrollBarsShown (false, true);
     addAndMakeVisible (viewport);

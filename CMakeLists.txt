@@ -77,6 +77,7 @@ target_sources(PromptSlice PRIVATE
     ${SHARED_SOURCES}
     Source/Eleven/BatchNote.cpp
     Source/Eleven/Generator.cpp
+    Source/Eleven/PluginEntry.cpp
     Source/Eleven/PromptProcessor.cpp
     Source/Eleven/PromptEditor.cpp)
 

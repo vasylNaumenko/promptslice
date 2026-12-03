@@ -199,6 +199,10 @@ macOS    ~/Library/Application Support/PromptSlice/config.json
 Windows  %APPDATA%\PromptSlice\config.json
 ```
 
+A hand edit that leaves the file unreadable — one stray comma is enough — does
+not cost you the key in it: the plugin moves the file aside as
+`config.broken.json`, says so in the status line, and starts again from defaults.
+
 ### The API key
 
 It lives in that file and nowhere else — never in a project, never in this

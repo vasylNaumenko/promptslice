@@ -10,8 +10,8 @@
     gives a plugin no way to create a channel or place a clip in the host's
     project, so a file the host will accept a drop of is the only door.
 
-    YTSlice fills it with the pieces cut out of a video; PromptSlice fills it
-    with the takes that came back from a prompt. Same row either way.
+    Takes and the cuts made from them share one folder, so they share the row
+    too; the colour of a chip says which it is.
 */
 class SliceStrip final : public juce::Component,
                         private juce::AsyncUpdater
@@ -32,17 +32,6 @@ public:
 
     /** A chip was pressed. */
     std::function<void (const juce::File&)> onSelect;
-
-    /** Whether a file in the row was cut out of another one, which is the only
-        thing the chips' colours say: purple was cut, blue arrived whole.
-
-        Answered by default from the name SliceExporter writes cuts under, which
-        is what PromptSlice needs — takes and cuts share one folder there and
-        the name is all that separates them. It is a question rather than a
-        setting because the other honest answer is not a name at all: YTSlice
-        keeps its slices in a folder of their own, so every file in that row is
-        a cut whatever it is called. */
-    std::function<bool (const juce::File&)> isCut;
 
     void resized() override;
     void paint (juce::Graphics&) override;

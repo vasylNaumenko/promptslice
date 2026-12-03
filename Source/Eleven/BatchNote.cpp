@@ -71,10 +71,10 @@ bool BatchNote::readFrom (const juce::File& batchDir)
         prompt = obj->getProperty ("prompt").toString();
 
     if (obj->hasProperty ("takes"))
-        takes = juce::jlimit (1, 5, (int) obj->getProperty ("takes"));
+        takes = juce::jlimit (1, Generator::maxTakes, (int) obj->getProperty ("takes"));
 
     if (obj->hasProperty ("length_seconds"))
-        lengthSeconds = juce::jlimit (0.0, 22.0, (double) obj->getProperty ("length_seconds"));
+        lengthSeconds = juce::jlimit (0.0, Generator::maxSeconds, (double) obj->getProperty ("length_seconds"));
 
     if (obj->hasProperty ("prompt_influence"))
         promptInfluence = juce::jlimit (0.0, 1.0, (double) obj->getProperty ("prompt_influence"));

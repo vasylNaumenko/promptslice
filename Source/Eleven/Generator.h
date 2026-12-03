@@ -36,6 +36,15 @@ public:
     static juce::String modelId (Model);          ///< empty for automatic
     static Model modelFromId (const juce::String&);
 
+    /** The endpoint's limits and this plugin's defaults, each written once. The
+        window's sliders, the batch note's checks and the request all read them
+        from here rather than repeating the numbers. */
+    static constexpr int maxTakes = 5;
+    static constexpr double maxSeconds = 22.0;    ///< the endpoint's own ceiling
+    static constexpr int defaultTakes = 3;
+    static constexpr double defaultInfluence = 0.3;
+    static constexpr int defaultSampleRate = 48000;
+
     /** The PCM rates the endpoint will return. All of them cost the same: the
         service charges by the second, so this trades disk space against
         nothing else. */
@@ -48,9 +57,9 @@ public:
         juce::File dir;              ///< where the takes are written
         int count = 1;               ///< how many takes to ask for
         double durationSeconds = 0;  ///< 0 lets the service choose
-        double promptInfluence = 0.3;
+        double promptInfluence = defaultInfluence;
         Model model = Model::automatic;
-        int sampleRate = 48000;
+        int sampleRate = defaultSampleRate;
     };
 
     /** What can be said about the account's credits, which depends on what the
@@ -110,6 +119,10 @@ private:
                              int& credits, juce::String& error);
 
     static Balance readBalance (const juce::String& apiKey);
+
+    /** Reads the balance on the calling thread and hands it to onBalance on the
+        message thread. */
+    static void announceBalance (juce::WeakReference<Generator> owner, const juce::String& apiKey);
 
     /** Runs fn on the message thread unless the batch has been abandoned or
         replaced by then. */

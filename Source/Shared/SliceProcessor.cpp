@@ -1,4 +1,5 @@
 #include "SliceProcessor.h"
+#include "SliceExporter.h"
 
 namespace
 {
@@ -215,6 +216,65 @@ void SliceProcessor::clearMarkers()
 }
 
 //==============================================================================
+juce::Array<juce::Range<double>> SliceProcessor::cutRanges() const
+{
+    auto ranges = SliceExporter::stretchesBetween (markerTimes);
+
+    if (ranges.isEmpty() && hasRegion())
+        ranges.add ({ regionStart.load(), regionEnd.load() });
+
+    return ranges;
+}
+
+juce::File SliceProcessor::writeCut (juce::Range<double> range, int index)
+{
+    return SliceExporter::write (formats, loadedAudio, loadedDir,
+                                 SliceExporter::cutBaseName + " " + juce::String (index).paddedLeft ('0', 2),
+                                 range.getStart(), range.getEnd());
+}
+
+int SliceProcessor::cutAll()
+{
+    if (! hasMedia())
+        return 0;
+
+    const auto ranges = cutRanges();
+
+    if (ranges.isEmpty())
+    {
+        setStatus ("Nothing to cut: add markers or select a stretch.", true);
+        return 0;
+    }
+
+    auto index = SliceExporter::nextIndexIn (loadedDir, SliceExporter::cutBaseName);
+    int written = 0;
+
+    for (const auto& range : ranges)
+        if (writeCut (range, index++) != juce::File())
+            ++written;
+
+    const auto all = written == ranges.size();
+    setStatus (all ? "Cut " + juce::String (written) + ". Drag them into the playlist."
+                   : "Wrote " + juce::String (written) + " of " + juce::String (ranges.size()),
+               ! all);
+    return written;
+}
+
+juce::File SliceProcessor::cutSelection()
+{
+    if (! hasMedia() || ! hasRegion())
+        return {};
+
+    const auto file = writeCut ({ regionStart.load(), regionEnd.load() },
+                                SliceExporter::nextIndexIn (loadedDir, SliceExporter::cutBaseName));
+
+    if (file == juce::File())
+        setStatus ("Could not write the cut.", true);
+
+    return file;
+}
+
+//==============================================================================
 void SliceProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     transport.prepareToPlay (samplesPerBlock, sampleRate);
@@ -236,9 +296,10 @@ void SliceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
 
-    if (readerSource == nullptr)
-        return;
-
+    // No look at readerSource from here: the message thread replaces it when a
+    // file opens, and reading the pointer on this thread while that happens is
+    // a data race. The transport needs no such guard -- it takes its own lock
+    // and plays silence when it has no source.
     juce::AudioSourceChannelInfo info (buffer);
     transport.getNextAudioBlock (info);
 

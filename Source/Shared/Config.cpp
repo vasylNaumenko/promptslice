@@ -2,8 +2,7 @@
 
 namespace
 {
-    constexpr auto keyDownloadDir     = "download_dir";
-    constexpr auto keyAudioSampleRate = "audio_sample_rate";
+    constexpr auto keyDownloadDir = "download_dir";
 
     juce::File defaultDownloadDir (const juce::String& appName)
     {
@@ -18,21 +17,34 @@ Config::Config (const juce::String& appName) : name (appName)
 
     if (file.existsAsFile())
     {
+        const auto text = file.loadFileAsString();
+
         // The parsed var has to outlive the assignment. Written as one
         // expression it does not: the temporary dies at the end of the
         // condition, taking the object with it, and the pointer that survives
         // into the body points at freed memory.
-        const auto parsed = juce::JSON::parse (file.loadFileAsString());
+        const auto parsed = juce::JSON::parse (text);
 
         if (auto* obj = parsed.getDynamicObject())
+        {
             settings = obj;
+        }
+        else if (text.trim().isNotEmpty())
+        {
+            // Moved aside rather than written over. The defaults below are about
+            // to be saved, and a file somebody broke with one stray comma still
+            // holds their key -- overwriting it would lose that in silence.
+            const auto aside = file.getSiblingFile ("config.broken.json").getNonexistentSibling();
+            file.moveFileTo (aside);
+            readProblem = "The settings file could not be read, so it was kept as "
+                              + aside.getFileName() + " and defaults were written in its place.";
+        }
     }
 
     if (settings == nullptr)
         settings = new juce::DynamicObject();
 
     ensure (keyDownloadDir, defaultDownloadDir (appName).getFullPathName());
-    ensure (keyAudioSampleRate, 48000);
 }
 
 void Config::ensure (const juce::String& key, const juce::var& defaultValue)
@@ -115,14 +127,4 @@ juce::File Config::downloadDir() const
 void Config::setDownloadDir (const juce::File& dir)
 {
     set (keyDownloadDir, dir.getFullPathName());
-}
-
-int Config::audioSampleRate() const
-{
-    return juce::jlimit (8000, 192000, static_cast<int> (get (keyAudioSampleRate)));
-}
-
-void Config::setAudioSampleRate (int rate)
-{
-    set (keyAudioSampleRate, juce::jlimit (8000, 192000, rate));
 }

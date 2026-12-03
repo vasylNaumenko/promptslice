@@ -5,6 +5,9 @@ namespace
     constexpr int copyChunkSamples = 1 << 15;
     constexpr double fadeOutSeconds = 0.001;
 
+    /** A name nothing in the folder has yet, or a default File when even the
+        thousandth try is taken -- handing back the last one tried would write
+        over a file somebody kept. */
     juce::File uniqueFileIn (const juce::File& dir, const juce::String& stem)
     {
         auto candidate = dir.getChildFile (stem + ".wav");
@@ -12,7 +15,7 @@ namespace
         for (int n = 2; candidate.existsAsFile() && n < 1000; ++n)
             candidate = dir.getChildFile (stem + " (" + juce::String (n) + ").wav");
 
-        return candidate;
+        return candidate.existsAsFile() ? juce::File() : candidate;
     }
 
     /** The sample nearest to pos where the signal changes sign, or pos itself
@@ -64,6 +67,78 @@ namespace
 
         return pos;
     }
+
+    /** Both ends moved onto zero crossings. Each may travel up to the radius,
+        so on a slice shorter than twice that they can cross and the cut
+        inverts. Half the slice is the most either end may move, and if the pair
+        still comes out wrong the snap is abandoned rather than the slice: an
+        unsnapped cut clicks, a missing one is a file the person asked for and
+        did not get. */
+    juce::Range<juce::int64> snapEnds (juce::AudioFormatReader& reader,
+                                       juce::int64 askedFirst, juce::int64 askedLast)
+    {
+        const auto total = reader.lengthInSamples;
+        const auto radius = (juce::int64) (SliceExporter::snapSeconds * reader.sampleRate);
+        const auto reach = juce::jmin (radius, juce::jmax<juce::int64> (0, (askedLast - askedFirst) / 2));
+
+        const auto first = snapToZeroCrossing (reader, askedFirst, reach, total);
+        const auto last  = snapToZeroCrossing (reader, askedLast,  reach, total);
+
+        return last > first ? juce::Range<juce::int64> (first, last)
+                            : juce::Range<juce::int64> (askedFirst, askedLast);
+    }
+
+    /** Copies `samples` frames from `first` on, fading the last millisecond out.
+        The start is left sharp on purpose, so a transient stays a transient. */
+    bool copyWithFade (juce::AudioFormatReader& reader, juce::AudioFormatWriter& writer,
+                       juce::Range<juce::int64> samples, int channels)
+    {
+        const auto count = samples.getLength();
+        const auto fadeSamples = juce::jmin (count / 4, (juce::int64) (fadeOutSeconds * reader.sampleRate));
+        const auto fadeFrom = count - fadeSamples;
+
+        juce::AudioBuffer<float> chunk (channels, copyChunkSamples);
+
+        for (juce::int64 done = 0; done < count;)
+        {
+            const auto n = (int) juce::jmin<juce::int64> (copyChunkSamples, count - done);
+
+            reader.read (&chunk, 0, n, samples.getStart() + done, true, channels > 1);
+
+            // The fade lives in whichever chunk the tail falls in, which for a
+            // short slice can be the only one.
+            if (fadeSamples > 0 && done + n > fadeFrom)
+            {
+                const auto rampStart = (int) juce::jmax<juce::int64> (0, fadeFrom - done);
+                const auto rampLength = n - rampStart;
+
+                const auto gainAtStart = (float) ((double) (count - (done + rampStart)) / (double) fadeSamples);
+                const auto gainAtEnd = (float) ((double) (count - (done + n)) / (double) fadeSamples);
+
+                chunk.applyGainRamp (rampStart, rampLength,
+                                     juce::jlimit (0.0f, 1.0f, gainAtStart),
+                                     juce::jlimit (0.0f, 1.0f, gainAtEnd));
+            }
+
+            if (! writer.writeFromAudioSampleBuffer (chunk, 0, n))
+                return false;
+
+            done += n;
+        }
+
+        return true;
+    }
+}
+
+juce::Array<juce::Range<double>> SliceExporter::stretchesBetween (const juce::Array<double>& markers)
+{
+    juce::Array<juce::Range<double>> stretches;
+
+    for (int i = 0; i + 1 < markers.size(); ++i)
+        if (markers[i + 1] > markers[i] + minCutSeconds)
+            stretches.add ({ markers[i], markers[i + 1] });
+
+    return stretches;
 }
 
 bool SliceExporter::isNamed (const juce::File& file, const juce::String& baseName)
@@ -157,36 +232,18 @@ juce::File SliceExporter::write (juce::AudioFormatManager& formats,
 
     const auto rate = reader->sampleRate;
     const auto total = reader->lengthInSamples;
-    const auto radius = (juce::int64) (snapSeconds * rate);
 
-    const auto askedFirst = juce::jlimit<juce::int64> (0, total, (juce::int64) (startSeconds * rate));
-    const auto askedLast  = juce::jlimit<juce::int64> (0, total, (juce::int64) (endSeconds * rate));
+    const auto samples = snapEnds (*reader,
+                                   juce::jlimit<juce::int64> (0, total, (juce::int64) (startSeconds * rate)),
+                                   juce::jlimit<juce::int64> (0, total, (juce::int64) (endSeconds * rate)));
 
-    // Each end may travel up to the radius, so on a slice shorter than twice
-    // that they can cross and the cut inverts. Half the slice is the most
-    // either end may move, and if the pair still comes out wrong the snap is
-    // abandoned rather than the slice: an unsnapped cut clicks, a missing one
-    // is a file the person asked for and did not get.
-    const auto reach = juce::jmin (radius, juce::jmax<juce::int64> (0, (askedLast - askedFirst) / 2));
-
-    auto first = snapToZeroCrossing (*reader, askedFirst, reach, total);
-    auto last  = snapToZeroCrossing (*reader, askedLast,  reach, total);
-
-    if (last <= first)
-    {
-        first = askedFirst;
-        last = askedLast;
-    }
-
-    const auto count = last - first;
-
-    if (count <= 0)
-        return {};
-
-    if (! destDir.createDirectory())
+    if (samples.getLength() <= 0 || ! destDir.createDirectory())
         return {};
 
     const auto target = uniqueFileIn (destDir, juce::File::createLegalFileName (baseName));
+
+    if (target == juce::File())
+        return {};
 
     auto fileStream = std::make_unique<juce::FileOutputStream> (target);
 
@@ -208,46 +265,16 @@ juce::File SliceExporter::write (juce::AudioFormatManager& formats,
                                                    .withNumChannels (channels)
                                                    .withBitsPerSample (24));
 
-    if (writer == nullptr)
-        return {};
-
-    const auto fadeSamples = juce::jmin (count / 4, (juce::int64) (fadeOutSeconds * rate));
-    const auto fadeFrom = count - fadeSamples;
-
-    juce::AudioBuffer<float> chunk (channels, copyChunkSamples);
-
-    for (juce::int64 done = 0; done < count;)
+    // Either way the file already exists, empty or truncated, and a wav in the
+    // folder turns up as a chip and gets dragged into a project. A writer that
+    // is closed finalises a header over whatever body it had, which reads as a
+    // whole file -- so a failure deletes rather than leaves.
+    if (writer == nullptr || ! copyWithFade (*reader, *writer, samples, channels))
     {
-        const auto n = (int) juce::jmin<juce::int64> (copyChunkSamples, count - done);
-
-        reader->read (&chunk, 0, n, first + done, true, channels > 1);
-
-        // The fade lives in whichever chunk the tail falls in, which for a
-        // short slice can be the only one.
-        if (fadeSamples > 0 && done + n > fadeFrom)
-        {
-            const auto rampStart = (int) juce::jmax<juce::int64> (0, fadeFrom - done);
-            const auto rampLength = n - rampStart;
-
-            const auto gainAtStart = (float) ((double) (count - (done + rampStart)) / (double) fadeSamples);
-            const auto gainAtEnd = (float) ((double) (count - (done + n)) / (double) fadeSamples);
-
-            chunk.applyGainRamp (rampStart, rampLength,
-                                 juce::jlimit (0.0f, 1.0f, gainAtStart),
-                                 juce::jlimit (0.0f, 1.0f, gainAtEnd));
-        }
-
-        if (! writer->writeFromAudioSampleBuffer (chunk, 0, n))
-        {
-            // Closing the writer finalises a header over a truncated body, and
-            // that file reads as a whole one -- it would turn up as a chip and
-            // be dragged into a project.
-            writer.reset();
-            target.deleteFile();
-            return {};
-        }
-
-        done += n;
+        writer.reset();
+        stream.reset();
+        target.deleteFile();
+        return {};
     }
 
     writer->flush();

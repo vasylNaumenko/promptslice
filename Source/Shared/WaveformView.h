@@ -4,8 +4,8 @@
 
 class SliceProcessor;
 
-/** The waveform under the video: a ruler, the peaks, the markers, the region
-    between them and the playhead.
+/** The waveform: a ruler, the peaks, the markers, the region between them and
+    the playhead.
 
     The peaks are drawn into an image and reused, because the playhead moves
     sixty times a second and the waveform behind it does not. Redrawing the
@@ -36,8 +36,8 @@ public:
     /** Puts the whole track back in view. */
     void zoomToFit();
 
-    /** What to say when there is nothing loaded. The two plugins are told
-        apart here and nowhere else in this class. */
+    /** What to say when there is nothing loaded — the one line of this view
+        that is about what the window is for. */
     void setEmptyMessage (const juce::String& text);
 
 private:
@@ -60,6 +60,9 @@ private:
     juce::Rectangle<float> regionHandle() const;
 
     void paintRuler (juce::Graphics&, juce::Rectangle<int>);
+    void paintBands (juce::Graphics&, juce::Rectangle<int>);
+    void paintRegion (juce::Graphics&, juce::Rectangle<int>);
+    void paintMarkers (juce::Graphics&, juce::Rectangle<int>);
     bool peaksNeedRedraw() const;
     void redrawPeaks();
 

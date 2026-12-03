@@ -11,7 +11,6 @@
 namespace Look
 {
     inline const juce::Colour panel     { 0xff14161a };   ///< window background
-    inline const juce::Colour sunken    { 0xff0a0c0f };   ///< video letterbox
     inline const juce::Colour waveBack  { 0xff101317 };   ///< behind the peaks
     inline const juce::Colour grid      { 0xff20262e };   ///< ruler bed, zero line
     inline const juce::Colour text      { 0xffe6e8ea };   ///< foreground

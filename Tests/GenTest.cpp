@@ -27,177 +27,95 @@ namespace
         compared as measurements rather than as bit patterns -- which is also
         what the float-equal warning is asking for. */
     bool near (double a, double b) { return std::abs (a - b) < 1.0e-9; }
-}
 
-int main()
-{
-    juce::ScopedJuceInitialiser_GUI juceInit;
-
-    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                         .getChildFile ("promptslice-gen-test");
-    dir.deleteRecursively();
-
-    // The note goes first and runs whatever else happens: it needs no key and
-    // no network, and it is the piece that fails quietly -- a field that stops
-    // travelling reopens a batch with somebody else's settings and says
-    // nothing about it.
-    std::cout << "the batch note" << std::endl;
-
-    dir.createDirectory();
-
+    /** The note beside the takes: no key and no network needed. */
+    void checkBatchNote (const juce::File& dir)
     {
-        BatchNote missing;
-        check (! missing.readFrom (dir), "a folder with no note says so");
+        // The note goes first and runs whatever else happens: it needs no key and
+        // no network, and it is the piece that fails quietly -- a field that stops
+        // travelling reopens a batch with somebody else's settings and says
+        // nothing about it.
+        std::cout << "the batch note" << std::endl;
+
+        {
+            BatchNote missing;
+            check (! missing.readFrom (dir), "a folder with no note says so");
+        }
+
+        {
+            BatchNote written;
+            written.prompt = "metal door slam";
+            written.takes = 4;
+            written.lengthSeconds = 2.5;
+            written.promptInfluence = 0.75;
+            written.model = Generator::Model::v3;
+            written.sampleRate = 44100;
+            written.credits = 80;
+            written.writeTo (dir);
+
+            BatchNote read;
+            check (read.readFrom (dir), "a note that was written is read back");
+            check (read.prompt == written.prompt, "the prompt survives: " + read.prompt);
+            check (read.takes == 4 && read.credits == 80, "the counts survive");
+            check (near (read.lengthSeconds, written.lengthSeconds)
+                       && near (read.promptInfluence, written.promptInfluence),
+                   "the two fractions survive");
+            check (read.model == Generator::Model::v3, "the model survives");
+            check (read.sampleRate == 44100, "the rate survives");
+        }
+
+        {
+            // Auto is the empty string on the wire and in the note, which is the
+            // one value that could be mistaken for "no answer" on the way back.
+            BatchNote automatic;
+            automatic.model = Generator::Model::automatic;
+            automatic.writeTo (dir);
+
+            BatchNote read;
+            read.model = Generator::Model::v2;      // so a failure to read shows
+            check (read.readFrom (dir) && read.model == Generator::Model::automatic,
+                   "Auto reopens as Auto rather than as a model");
+        }
+
+        {
+            // A note somebody edited by hand, which is the point of it being plain
+            // text beside their samples.
+            BatchNote::fileIn (dir).replaceWithText (R"({"prompt": "half a note",)"
+                                                     R"( "takes": 99, "sample_rate": 12345})");
+
+            BatchNote read;
+            read.credits = 7;                       // must be cleared by the read
+            check (read.readFrom (dir), "a hand-edited note is still a note");
+            check (read.prompt == "half a note", "what it does say is taken");
+            check (read.takes == Generator::maxTakes, "a count past the limit is clamped, not obeyed");
+            check (read.sampleRate == Generator::defaultSampleRate, "a rate the endpoint has no name for is refused");
+            check (near (read.promptInfluence, Generator::defaultInfluence) && read.credits == 0,
+                   "and what it leaves out comes back as the default");
+        }
+
+        {
+            // What a folder made before notes existed has to fall back to.
+            check (BatchNote::promptFromFolderName ("metal door slam 2026-08-15 132933")
+                       == "metal door slam",
+                   "a folder name gives its prompt back without the stamp");
+
+            check (BatchNote::promptFromFolderName ("2026 tape loops")
+                       == "2026 tape loops",
+                   "a name that only looks numeric is left whole");
+
+            check (BatchNote::promptFromFolderName ("drums 2026-08-15 13293")
+                       == "drums 2026-08-15 13293",
+                   "a tail that is nearly a stamp is not one");
+
+            check (BatchNote::promptFromFolderName ("2026-08-15 132933")
+                       == "2026-08-15 132933",
+                   "a name that is only a stamp keeps it, rather than becoming nothing");
+        }
     }
 
+    /** What a take looks like on disk: a wav at the rate asked for. */
+    void checkTakeFile (const juce::File& file, int askedRate)
     {
-        BatchNote written;
-        written.prompt = "metal door slam";
-        written.takes = 4;
-        written.lengthSeconds = 2.5;
-        written.promptInfluence = 0.75;
-        written.model = Generator::Model::v3;
-        written.sampleRate = 44100;
-        written.credits = 80;
-        written.writeTo (dir);
-
-        BatchNote read;
-        check (read.readFrom (dir), "a note that was written is read back");
-        check (read.prompt == written.prompt, "the prompt survives: " + read.prompt);
-        check (read.takes == 4 && read.credits == 80, "the counts survive");
-        check (near (read.lengthSeconds, written.lengthSeconds)
-                   && near (read.promptInfluence, written.promptInfluence),
-               "the two fractions survive");
-        check (read.model == Generator::Model::v3, "the model survives");
-        check (read.sampleRate == 44100, "the rate survives");
-    }
-
-    {
-        // Auto is the empty string on the wire and in the note, which is the
-        // one value that could be mistaken for "no answer" on the way back.
-        BatchNote automatic;
-        automatic.model = Generator::Model::automatic;
-        automatic.writeTo (dir);
-
-        BatchNote read;
-        read.model = Generator::Model::v2;      // so a failure to read shows
-        check (read.readFrom (dir) && read.model == Generator::Model::automatic,
-               "Auto reopens as Auto rather than as a model");
-    }
-
-    {
-        // A note somebody edited by hand, which is the point of it being plain
-        // text beside their samples.
-        BatchNote::fileIn (dir).replaceWithText (R"({"prompt": "half a note",)"
-                                                 R"( "takes": 99, "sample_rate": 12345})");
-
-        BatchNote read;
-        read.credits = 7;                       // must be cleared by the read
-        check (read.readFrom (dir), "a hand-edited note is still a note");
-        check (read.prompt == "half a note", "what it does say is taken");
-        check (read.takes == 5, "a count past the limit is clamped, not obeyed");
-        check (read.sampleRate == 48000, "a rate the endpoint has no name for is refused");
-        check (near (read.promptInfluence, 0.3) && read.credits == 0,
-               "and what it leaves out comes back as the default");
-    }
-
-    {
-        // What a folder made before notes existed has to fall back to.
-        check (BatchNote::promptFromFolderName ("metal door slam 2026-08-15 132933")
-                   == "metal door slam",
-               "a folder name gives its prompt back without the stamp");
-
-        check (BatchNote::promptFromFolderName ("2026 tape loops")
-                   == "2026 tape loops",
-               "a name that only looks numeric is left whole");
-
-        check (BatchNote::promptFromFolderName ("drums 2026-08-15 13293")
-                   == "drums 2026-08-15 13293",
-               "a tail that is nearly a stamp is not one");
-
-        check (BatchNote::promptFromFolderName ("2026-08-15 132933")
-                   == "2026-08-15 132933",
-               "a name that is only a stamp keeps it, rather than becoming nothing");
-    }
-
-    dir.deleteRecursively();
-
-    const auto key = juce::SystemStats::getEnvironmentVariable ("ELEVENLABS_API_KEY", {}).trim();
-
-    if (key.isEmpty())
-    {
-        std::cout << "SKIP the rest: no ELEVENLABS_API_KEY in the environment" << std::endl;
-        std::cout << (failures == 0 ? "ALL PASS" : juce::String (failures) + " FAILED") << std::endl;
-        return failures;
-    }
-
-    // Declared before the generator on purpose: the callbacks capture these by
-    // reference, and ~Generator runs last, after a request that is still in the
-    // air. The other order lets a late callback write into destroyed locals.
-    juce::Array<juce::File> takes;
-    bool finished = false, ok = false;
-    int spent = 0;
-    juce::String message;
-
-    // Used further down, declared here for the same reason as the rest: every
-    // local a callback captures has to outlive the generator.
-    Generator::Balance balance;
-    auto answered = false;
-
-    Generator maker;
-
-    maker.onTake = [&] (juce::File take, int, int, int credits)
-    {
-        takes.add (take);
-        spent += credits;
-    };
-
-    maker.onFinished = [&] (bool good, juce::String text)
-    {
-        ok = good;
-        message = text;
-        finished = true;
-    };
-
-    // Asked at a rate that is not the one the wav writer used to be nailed to,
-    // so a quality setting that quietly stopped travelling shows up as a file
-    // at the wrong rate rather than as nothing at all.
-    const auto askedRate = 44100;
-
-    Generator::Request request;
-    request.prompt = "short soft ui click";
-    request.apiKey = key;
-    request.dir = dir;
-    request.count = 1;
-    request.durationSeconds = 0.5;
-    request.promptInfluence = 0.3;
-    request.model = Generator::Model::v2;
-    request.sampleRate = askedRate;
-
-    std::cout << "one take, half a second" << std::endl;
-    maker.start (request);
-
-    // The hi-res counter is a double and does not wrap; the 32-bit one does,
-    // roughly every 49 days of uptime, and a deadline computed across the wrap
-    // is already in the past.
-    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
-
-    while (! finished && juce::Time::getMillisecondCounterHiRes() < deadline)
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
-
-    check (finished, "the request finished inside two minutes");
-    check (ok, "it succeeded" + juce::String (ok ? "" : ": " + message));
-    check (takes.size() == 1, "one take was announced");
-
-    // The service reports the cost per request; without it the plugin would be
-    // guessing at a price list, so an absent header has to fail here.
-    check (spent > 0, "the take reported what it cost (" + juce::String (spent) + " credits)");
-    check (message.contains (juce::String (spent)),
-           "and the finished message names it: " + message);
-
-    if (! takes.isEmpty())
-    {
-        const auto file = takes[0];
         check (file.existsAsFile(), "the file is on disk");
 
         juce::AudioFormatManager formats;
@@ -235,35 +153,134 @@ int main()
         }
     }
 
+    /** One real request, half a second long. */
+    void checkOneTake (const juce::String& key, const juce::File& dir)
+    {
+        // Declared before the generator on purpose: the callbacks capture these by
+        // reference, and ~Generator runs last, after a request that is still in the
+        // air. The other order lets a late callback write into destroyed locals.
+        juce::Array<juce::File> takes;
+        bool finished = false, ok = false;
+        int spent = 0;
+        juce::String message;
+
+        Generator maker;
+
+        maker.onTake = [&] (juce::File take, int, int, int credits)
+        {
+            takes.add (take);
+            spent += credits;
+        };
+
+        maker.onFinished = [&] (bool good, juce::String text)
+        {
+            ok = good;
+            message = text;
+            finished = true;
+        };
+
+        // Asked at a rate that is not the one the wav writer used to be nailed to,
+        // so a quality setting that quietly stopped travelling shows up as a file
+        // at the wrong rate rather than as nothing at all.
+        const auto askedRate = 44100;
+
+        Generator::Request request;
+        request.prompt = "short soft ui click";
+        request.apiKey = key;
+        request.dir = dir;
+        request.count = 1;
+        request.durationSeconds = 0.5;
+        request.promptInfluence = 0.3;
+        request.model = Generator::Model::v2;
+        request.sampleRate = askedRate;
+
+        std::cout << "one take, half a second" << std::endl;
+        maker.start (request);
+
+        // The hi-res counter is a double and does not wrap; the 32-bit one does,
+        // roughly every 49 days of uptime, and a deadline computed across the wrap
+        // is already in the past.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! finished && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        check (finished, "the request finished inside two minutes");
+        check (ok, "it succeeded" + juce::String (ok ? "" : ": " + message));
+        check (takes.size() == 1, "one take was announced");
+
+        // The service reports the cost per request; without it the plugin would be
+        // guessing at a price list, so an absent header has to fail here.
+        check (spent > 0, "the take reported what it cost (" + juce::String (spent) + " credits)");
+        check (message.contains (juce::String (spent)),
+               "and the finished message names it: " + message);
+
+        if (! takes.isEmpty())
+            checkTakeFile (takes[0], askedRate);
+    }
+
+    /** The account question, answered one way or another. */
+    void checkBalance (const juce::String& key)
+    {
+        // What a key is allowed to read differs per key, so this checks that the
+        // question is answered rather than which answer comes back: a figure, or a
+        // reason there is none. Silence is the only failure.
+        std::cout << "the balance" << std::endl;
+
+        // Declared before the generator, for the same reason as in the take check.
+        Generator::Balance balance;
+        auto answered = false;
+
+        Generator maker;
+        maker.onBalance = [&] (Generator::Balance b) { balance = std::move (b); answered = true; };
+        maker.refreshBalance (key);
+
+        const auto balanceDeadline = juce::Time::getMillisecondCounterHiRes() + 40000.0;
+
+        while (! answered && juce::Time::getMillisecondCounterHiRes() < balanceDeadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        check (answered, "the question was answered");
+
+        using Kind = Generator::Balance::Kind;
+
+        if (balance.kind == Kind::remaining)
+            check (balance.limit > 0, "the account says what is left: "
+                                          + juce::String (balance.left()) + " of "
+                                          + juce::String (balance.limit));
+        else if (balance.kind == Kind::spent)
+            check (balance.days > 0, "the account is closed to this key, so what it spent: "
+                                         + juce::String (balance.used) + " in "
+                                         + juce::String (balance.days) + " days");
+        else
+            check (balance.note.isNotEmpty(), "nothing readable, and it says why: " + balance.note);
+    }
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("promptslice-gen-test");
+    dir.deleteRecursively();
+    dir.createDirectory();
+
+    checkBatchNote (dir);
     dir.deleteRecursively();
 
-    // What a key is allowed to read differs per key, so this checks that the
-    // question is answered rather than which answer comes back: a figure, or a
-    // reason there is none. Silence is the only failure.
-    std::cout << "the balance" << std::endl;
+    const auto key = juce::SystemStats::getEnvironmentVariable ("ELEVENLABS_API_KEY", {}).trim();
 
-    maker.onBalance = [&] (Generator::Balance b) { balance = std::move (b); answered = true; };
-    maker.refreshBalance (key);
-
-    const auto balanceDeadline = juce::Time::getMillisecondCounterHiRes() + 40000.0;
-
-    while (! answered && juce::Time::getMillisecondCounterHiRes() < balanceDeadline)
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
-
-    check (answered, "the question was answered");
-
-    using Kind = Generator::Balance::Kind;
-
-    if (balance.kind == Kind::remaining)
-        check (balance.limit > 0, "the account says what is left: "
-                                      + juce::String (balance.left()) + " of "
-                                      + juce::String (balance.limit));
-    else if (balance.kind == Kind::spent)
-        check (balance.days > 0, "the account is closed to this key, so what it spent: "
-                                     + juce::String (balance.used) + " in "
-                                     + juce::String (balance.days) + " days");
+    if (key.isEmpty())
+    {
+        std::cout << "SKIP the rest: no ELEVENLABS_API_KEY in the environment" << std::endl;
+    }
     else
-        check (balance.note.isNotEmpty(), "nothing readable, and it says why: " + balance.note);
+    {
+        checkOneTake (key, dir);
+        dir.deleteRecursively();
+        checkBalance (key);
+    }
 
     std::cout << (failures == 0 ? "ALL PASS" : juce::String (failures) + " FAILED") << std::endl;
     return failures;

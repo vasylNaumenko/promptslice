@@ -17,11 +17,11 @@
 struct BatchNote
 {
     juce::String prompt;
-    int takes = 3;
+    int takes = Generator::defaultTakes;
     double lengthSeconds = 0;      ///< 0 means the service chose
-    double promptInfluence = 0.3;
+    double promptInfluence = Generator::defaultInfluence;
     Generator::Model model = Generator::Model::automatic;
-    int sampleRate = 48000;
+    int sampleRate = Generator::defaultSampleRate;
 
     /** What the batch cost, as the service counted it. Zero until it finishes. */
     int credits = 0;

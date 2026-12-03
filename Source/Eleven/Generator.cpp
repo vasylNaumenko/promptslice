@@ -31,9 +31,9 @@ namespace
     constexpr int balanceTimeoutMs = 15000;
     constexpr int readChunkBytes = 1 << 14;
 
-    /** The endpoint tops out at 22 seconds, which is 4.2 MB at the highest rate
-        it offers. Four times that is room for anything legitimate and still
-        refuses a gateway's error page before it is all in memory. */
+    /** The endpoint tops out at Generator::maxSeconds, which is 4.2 MB at the
+        highest rate it offers. Four times that is room for anything legitimate
+        and still refuses a gateway's error page before it is all in memory. */
     constexpr size_t maxResponseBytes = 17u * 1024u * 1024u;
 
     /** An answer about an account is a few hundred bytes. */
@@ -181,6 +181,64 @@ namespace
 
         return sawSeries ? total : -1;
     }
+
+    /** The JSON a take is asked for with, and the address it goes to. The rate
+        travels in the address, the rest in the body. */
+    juce::URL takeAddress (const Generator::Request& req, int rate)
+    {
+        juce::DynamicObject::Ptr body (new juce::DynamicObject());
+        body->setProperty ("text", req.prompt);
+
+        if (req.durationSeconds > 0.0)
+            body->setProperty ("duration_seconds", req.durationSeconds);
+
+        body->setProperty ("prompt_influence", req.promptInfluence);
+
+        // Absent rather than empty when the choice is automatic: the endpoint
+        // refuses a model_id it does not recognise, and "" is one of those.
+        if (const auto model = Generator::modelId (req.model); model.isNotEmpty())
+            body->setProperty ("model_id", model);
+
+        return juce::URL (juce::String (endpoint) + "?output_format=pcm_" + juce::String (rate))
+                   .withPOSTData (juce::JSON::toString (juce::var (body.get()), true));
+    }
+
+    /** Writes what came back as "take NN.wav" in the batch folder. */
+    bool saveTake (const juce::File& dir, int index, const juce::MemoryBlock& pcm, int rate,
+                   juce::File& written, juce::String& error)
+    {
+        if (! dir.createDirectory())
+        {
+            error = "Could not create the folder:\n" + dir.getFullPathName();
+            return false;
+        }
+
+        const auto file = dir.getChildFile ("take " + juce::String (index).paddedLeft ('0', 2) + ".wav");
+        const auto wav = wrapPcmInWav (pcm, rate);
+
+        if (! file.replaceWithData (wav.getData(), wav.getSize()))
+        {
+            error = "Could not write:\n" + file.getFullPathName();
+            return false;
+        }
+
+        written = file;
+        return true;
+    }
+
+    /** What the status line says when a batch ends. */
+    juce::String summary (int done, int spent, const juce::String& error)
+    {
+        if (done == 0 || error.isNotEmpty())
+            return error;
+
+        auto message = "Generated " + juce::String (done) + (done == 1 ? " take" : " takes");
+
+        if (spent > 0)
+            message += " for " + juce::String (spent) + " credits";
+
+        return message + ".";
+    }
 }
 
 //==============================================================================
@@ -291,23 +349,7 @@ void Generator::postFree (juce::WeakReference<Generator> owner,
 bool Generator::requestTake (Job& job, int index, juce::File& written,
                              int& credits, juce::String& error)
 {
-    juce::DynamicObject::Ptr body (new juce::DynamicObject());
-    body->setProperty ("text", job.req.prompt);
-
-    if (job.req.durationSeconds > 0.0)
-        body->setProperty ("duration_seconds", job.req.durationSeconds);
-
-    body->setProperty ("prompt_influence", job.req.promptInfluence);
-
-    // Absent rather than empty when the choice is automatic: the endpoint
-    // refuses a model_id it does not recognise, and "" is one of those.
-    if (const auto model = modelId (job.req.model); model.isNotEmpty())
-        body->setProperty ("model_id", model);
-
-    const auto rate = sampleRates().contains (job.req.sampleRate) ? job.req.sampleRate : 48000;
-
-    const auto url = juce::URL (juce::String (endpoint) + "?output_format=pcm_" + juce::String (rate))
-                         .withPOSTData (juce::JSON::toString (juce::var (body.get()), true));
+    const auto rate = sampleRates().contains (job.req.sampleRate) ? job.req.sampleRate : defaultSampleRate;
 
     int status = 0;
     juce::StringPairArray headers;
@@ -324,7 +366,7 @@ bool Generator::requestTake (Job& job, int index, juce::File& written,
                        .withResponseHeaders (&headers)
                        .withStatusCode (&status);
 
-    auto stream = url.createInputStream (options);
+    auto stream = takeAddress (job.req, rate).createInputStream (options);
 
     if (stream == nullptr)
     {
@@ -361,25 +403,12 @@ bool Generator::requestTake (Job& job, int index, juce::File& written,
         return false;
     }
 
-    if (! job.req.dir.createDirectory())
-    {
-        error = "Could not create the folder:\n" + job.req.dir.getFullPathName();
+    if (! saveTake (job.req.dir, index, payload, rate, written, error))
         return false;
-    }
-
-    const auto file = job.req.dir.getChildFile ("take " + juce::String (index).paddedLeft ('0', 2) + ".wav");
-    const auto wav = wrapPcmInWav (payload, rate);
-
-    if (! file.replaceWithData (wav.getData(), wav.getSize()))
-    {
-        error = "Could not write:\n" + file.getFullPathName();
-        return false;
-    }
 
     // Zero when the header is absent, which reads as "not reported" rather than
-    // as free: the totals below are only shown when something was counted.
+    // as free: the totals are only shown when something was counted.
     credits = headers[costHeader].getIntValue();
-    written = file;
     return true;
 }
 
@@ -453,17 +482,18 @@ void Generator::refreshBalance (const juce::String& apiKey)
         return;
 
     juce::WeakReference<Generator> self (this);
+    std::thread ([self, key = apiKey] { announceBalance (self, key); }).detach();
+}
 
-    std::thread ([self, key = apiKey]
+void Generator::announceBalance (juce::WeakReference<Generator> owner, const juce::String& apiKey)
+{
+    const auto balance = readBalance (apiKey);
+
+    postFree (owner, [balance] (Generator& g)
     {
-        const auto balance = readBalance (key);
-
-        postFree (self, [balance] (Generator& g)
-        {
-            if (g.onBalance != nullptr)
-                g.onBalance (balance);
-        });
-    }).detach();
+        if (g.onBalance != nullptr)
+            g.onBalance (balance);
+    });
 }
 
 //==============================================================================
@@ -513,14 +543,7 @@ void Generator::work (juce::WeakReference<Generator> owner, std::shared_ptr<Job>
         return;
 
     const auto ok = done > 0 && error.isEmpty();
-    auto message = ok ? "Generated " + juce::String (done) + (done == 1 ? " take" : " takes")
-                      : error;
-
-    if (ok && spent > 0)
-        message += " for " + juce::String (spent) + " credits";
-
-    if (ok)
-        message += ".";
+    const auto message = summary (done, spent, error);
 
     post (owner, job, [ok, message] (Generator& g)
     {
@@ -531,13 +554,5 @@ void Generator::work (juce::WeakReference<Generator> owner, std::shared_ptr<Job>
     // Asked for here rather than by the window: this thread already holds the
     // key, and the moment a batch ends is exactly when the number has changed.
     if (! job->abandoned.load())
-    {
-        const auto balance = readBalance (job->req.apiKey);
-
-        postFree (owner, [balance] (Generator& g)
-        {
-            if (g.onBalance != nullptr)
-                g.onBalance (balance);
-        });
-    }
+        announceBalance (owner, job->req.apiKey);
 }

@@ -27,6 +27,16 @@ namespace SliceExporter
         reach a crossing at any pitch a person can hear. */
     constexpr double snapSeconds = 0.010;
 
+    /** Two markers closer than this do not make a piece. Five milliseconds is
+        shorter than any sound worth dragging anywhere, and that close they are
+        one marker placed twice rather than the edges of something. */
+    constexpr double minCutSeconds = 0.005;
+
+    /** The stretches between neighbouring markers, which is what Cut writes:
+        two markers make one piece, three make two. Expects them sorted, as
+        SliceProcessor keeps them. */
+    juce::Array<juce::Range<double>> stretchesBetween (const juce::Array<double>& markers);
+
     /** Writes [startSeconds, endSeconds) of sourceWav into destDir under a name
         derived from baseName, never overwriting an existing file.
 
